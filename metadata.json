@@ -1,0 +1,6 @@
+{
+  "name": "Harmonisasi Harga Kalbar (6100)",
+  "description": "Dashboard pemantauan harmonisasi arah perubahan harga lintas survei HK, HPB, SHP, HD, dan HKD Provinsi Kalimantan Barat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
