@@ -2,9 +2,12 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CloudUpload,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
@@ -22,13 +25,20 @@ import {
 import { makePeriodId, parseExcelFile } from '../utils/excelParser';
 import { downloadBackupJson, exportAnnualRecapExcel } from '../utils/exportExcel';
 import { dataRepository } from '../services/dataRepository';
+import { ChunkProgressInfo } from '../lib/supabaseClient';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface UploadManageViewProps {
   datasets: PeriodDataset[];
   selectedYear: number;
+  cloudConfigured: boolean;
+  cloudPeriodIds: string[];
+  isSyncing: boolean;
+  uploadProgress: ChunkProgressInfo | null;
   onSaveDatasets: (items: PeriodDataset[]) => Promise<void>;
   onDeleteDataset: (id: string) => Promise<void>;
+  onSyncFromCloud: () => Promise<void>;
+  onMigrateLocalToCloud: () => Promise<void>;
   onLoadDemo: () => Promise<void>;
   onResetAll: () => Promise<void>;
   onViewPeriodInDashboard: (year: number, month: number) => void;
@@ -38,8 +48,14 @@ interface UploadManageViewProps {
 export const UploadManageView: React.FC<UploadManageViewProps> = ({
   datasets,
   selectedYear,
+  cloudConfigured,
+  cloudPeriodIds,
+  isSyncing,
+  uploadProgress,
   onSaveDatasets,
   onDeleteDataset,
+  onSyncFromCloud,
+  onMigrateLocalToCloud,
   onLoadDemo,
   onResetAll,
   onViewPeriodInDashboard,
@@ -55,6 +71,11 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const existingIds = useMemo(() => new Set(datasets.map((d) => d.id)), [datasets]);
+  const cloudIdSet = useMemo(() => new Set(cloudPeriodIds), [cloudPeriodIds]);
+  const localOnlyCount = useMemo(
+    () => datasets.filter((d) => !d.isSimulated && !cloudIdSet.has(d.id)).length,
+    [datasets, cloudIdSet]
+  );
 
   const availableYears = useMemo(() => {
     const yrs = new Set<number>(datasets.map((d) => d.year));
@@ -139,13 +160,12 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
       };
     });
 
-    await onSaveDatasets(prepared);
-    const last = prepared[prepared.length - 1];
-    setPreviews([]);
-    onNotify(
-      'success',
-      `${prepared.length} periode berhasil disimpan (terakhir: ${MONTH_NAMES_ID[last.month - 1]} ${last.year} · ${last.weekLabel}).`
-    );
+    try {
+      await onSaveDatasets(prepared);
+      setPreviews([]);
+    } catch {
+      // Error already surfaced honestly by App handler
+    }
   };
 
   const handleImportBackupJson = async (fileList: FileList | null) => {
@@ -179,6 +199,32 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {cloudConfigured && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onSyncFromCloud()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50/70 px-3.5 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isSyncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Sinkronkan Ulang dari Supabase
+            </button>
+          )}
+          {cloudConfigured && localOnlyCount > 0 && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onMigrateLocalToCloud()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <CloudUpload className="h-3.5 w-3.5" />
+              Migrasi Data Lokal → Supabase ({localOnlyCount})
+            </button>
+          )}
           <button
             type="button"
             onClick={onLoadDemo}
@@ -225,6 +271,36 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Progress Bar Nyata saat Upload / Sync */}
+      {uploadProgress && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-teal-950">
+            <span className="flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-700" />
+              {uploadProgress.message ||
+                `Mengunggah ke ${uploadProgress.table} (${uploadProgress.done} / ${uploadProgress.total})...`}
+            </span>
+            <span className="font-mono tabular-nums">
+              {uploadProgress.total > 0
+                ? `${Math.round((uploadProgress.done / uploadProgress.total) * 100)}%`
+                : '0%'}
+            </span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-teal-100">
+            <div
+              className="h-full rounded-full bg-teal-700 transition-all duration-150"
+              style={{
+                width: `${
+                  uploadProgress.total > 0
+                    ? Math.min(100, Math.round((uploadProgress.done / uploadProgress.total) * 100))
+                    : 15
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Dropzone Multi-File */}
       <div
@@ -591,7 +667,11 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
         title="Hapus Periode Data?"
         message={
           pendingDelete
-            ? `Data ${MONTH_NAMES_ID[pendingDelete.month - 1]} ${pendingDelete.year} (${pendingDelete.weekLabel}) akan dihapus permanen dari penyimpanan lokal browser.`
+            ? `Data ${MONTH_NAMES_ID[pendingDelete.month - 1]} ${pendingDelete.year} (${pendingDelete.weekLabel}) akan dihapus permanen${
+                cloudConfigured && !pendingDelete.isSimulated
+                  ? ' dari database Supabase (entries, notes, periods) dan cache lokal browser.'
+                  : ' dari penyimpanan lokal browser.'
+              }`
             : ''
         }
         confirmLabel="Hapus Periode"
@@ -602,10 +682,6 @@ export const UploadManageView: React.FC<UploadManageViewProps> = ({
             const target = pendingDelete;
             setPendingDelete(null);
             await onDeleteDataset(target.id);
-            onNotify(
-              'info',
-              `Periode ${MONTH_NAMES_ID[target.month - 1]} ${target.year} (${target.weekLabel}) telah dihapus.`
-            );
           }
         }}
       />

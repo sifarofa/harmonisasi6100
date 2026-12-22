@@ -2,13 +2,17 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CloudUpload,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  Loader2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
   UploadCloud,
+  Wrench,
 } from 'lucide-react';
 import { MONTH_NAMES_ID, MONTH_SHORT_ID } from '../../types/price';
 import {
@@ -27,14 +31,20 @@ import {
   exportShpbKalbarExcel,
 } from '../../utils/exportExcel';
 import { shpbRepository } from '../../services/shpbRepository';
+import { ChunkProgressInfo } from '../../lib/supabaseClient';
 import { ConfirmDialog } from '../ConfirmDialog';
 
 interface ShpbUploadViewProps {
   months: ShpbMonthDataset[];
   adjustments: ShpbRowAdjustment[];
   selectedYear: number;
+  selectedMonth: number;
   tolerance: number;
   extremePct: number;
+  cloudConfigured: boolean;
+  cloudPeriodIds: string[];
+  isSyncing: boolean;
+  uploadProgress: ChunkProgressInfo | null;
   onSaveUploads: (
     datasets: ShpbMonthDataset[],
     resetPeriodIds: string[]
@@ -44,6 +54,9 @@ interface ShpbUploadViewProps {
     adjustments: ShpbRowAdjustment[]
   ) => Promise<void>;
   onDeleteMonth: (periodId: string) => Promise<void>;
+  onSyncFromCloud: () => Promise<void>;
+  onMigrateLocalToCloud: () => Promise<void>;
+  onRebuildSummaryMonth: (tahun: number, bulan: number) => Promise<void>;
   onLoadDemo: () => Promise<void>;
   onResetAll: () => Promise<void>;
   onOpenAnalysis: (tahun: number, bulan: number) => void;
@@ -54,11 +67,19 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
   months,
   adjustments,
   selectedYear,
+  selectedMonth,
   tolerance,
   extremePct,
+  cloudConfigured,
+  cloudPeriodIds,
+  isSyncing,
+  uploadProgress,
   onSaveUploads,
   onRestoreBackup,
   onDeleteMonth,
+  onSyncFromCloud,
+  onMigrateLocalToCloud,
+  onRebuildSummaryMonth,
   onLoadDemo,
   onResetAll,
   onOpenAnalysis,
@@ -74,6 +95,15 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const existingIds = useMemo(() => new Set(months.map((m) => m.id)), [months]);
+  const cloudIdSet = useMemo(() => new Set(cloudPeriodIds), [cloudPeriodIds]);
+  const localOnlyCount = useMemo(
+    () => months.filter((m) => !m.isSimulated && !cloudIdSet.has(m.id)).length,
+    [months, cloudIdSet]
+  );
+  const activeMonthDataset = useMemo(
+    () => months.find((m) => m.tahun === selectedYear && m.bulan === selectedMonth) ?? null,
+    [months, selectedYear, selectedMonth]
+  );
   const adjCountByPeriod = useMemo(() => {
     const map: Record<string, number> = {};
     for (const a of adjustments) {
@@ -155,9 +185,12 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
       }
     }
 
-    await onSaveUploads(prepared, resetIds);
-    setPreviews([]);
-    onNotify('success', `${prepared.length} bulan data SHPB berhasil disimpan.`);
+    try {
+      await onSaveUploads(prepared, resetIds);
+      setPreviews([]);
+    } catch {
+      // Error surfaced honestly by App handler
+    }
   };
 
   const handleImportJson = async (fileList: FileList | null) => {
@@ -209,6 +242,43 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {cloudConfigured && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onSyncFromCloud()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50/70 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {isSyncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Sinkronkan Ulang dari Supabase
+            </button>
+          )}
+          {cloudConfigured && localOnlyCount > 0 && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onMigrateLocalToCloud()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <CloudUpload className="h-3.5 w-3.5" />
+              Migrasi Data Lokal → Supabase ({localOnlyCount})
+            </button>
+          )}
+          {cloudConfigured && activeMonthDataset && !activeMonthDataset.isSimulated && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void onRebuildSummaryMonth(selectedYear, selectedMonth)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Wrench className="h-3.5 w-3.5 text-teal-700" />
+              Rebuild Ringkasan Bulan Ini
+            </button>
+          )}
           <button
             type="button"
             onClick={onLoadDemo}
@@ -260,6 +330,36 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Progress Bar Nyata saat Upload / Sync / Rebuild */}
+      {uploadProgress && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-teal-950">
+            <span className="flex items-center gap-2">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-teal-700" />
+              {uploadProgress.message ||
+                `Memproses ${uploadProgress.table} (${uploadProgress.done} / ${uploadProgress.total})...`}
+            </span>
+            <span className="font-mono tabular-nums">
+              {uploadProgress.total > 0
+                ? `${Math.round((uploadProgress.done / uploadProgress.total) * 100)}%`
+                : '0%'}
+            </span>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-teal-100">
+            <div
+              className="h-full rounded-full bg-teal-700 transition-all duration-150"
+              style={{
+                width: `${
+                  uploadProgress.total > 0
+                    ? Math.min(100, Math.round((uploadProgress.done / uploadProgress.total) * 100))
+                    : 15
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Dropzone */}
       <div
@@ -591,7 +691,11 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
         title="Hapus Data Bulan SHPB?"
         message={
           pendingDelete
-            ? `Data SHPB ${MONTH_NAMES_ID[pendingDelete.bulan - 1]} ${pendingDelete.tahun} beserta seluruh adjustment-nya akan dihapus dari IndexedDB.`
+            ? `Data SHPB ${MONTH_NAMES_ID[pendingDelete.bulan - 1]} ${pendingDelete.tahun} beserta seluruh adjustment-nya akan dihapus${
+                cloudConfigured && !pendingDelete.isSimulated
+                  ? ' permanen dari Supabase (observations, adjustments, monthly_summary, periods) dan cache IndexedDB.'
+                  : ' dari IndexedDB lokal.'
+              }`
             : ''
         }
         confirmLabel="Hapus Bulan"
@@ -602,7 +706,6 @@ export const ShpbUploadView: React.FC<ShpbUploadViewProps> = ({
             const target = pendingDelete;
             setPendingDelete(null);
             await onDeleteMonth(target.id);
-            onNotify('info', `Data SHPB ${MONTH_NAMES_ID[target.bulan - 1]} ${target.tahun} telah dihapus.`);
           }
         }}
       />

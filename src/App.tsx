@@ -1,16 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  CloudOff,
   GitCompareArrows,
   Grid3X3,
   LayoutDashboard,
   LineChart,
+  Loader2,
   Menu,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   UploadCloud,
@@ -31,6 +35,13 @@ import {
 } from './types/shpb';
 import { dataRepository } from './services/dataRepository';
 import { shpbRepository } from './services/shpbRepository';
+import {
+  checkSupabaseHealth,
+  ChunkProgressInfo,
+  getSupabaseConfigWarning,
+  isSupabaseConfigured,
+  SyncStatus,
+} from './lib/supabaseClient';
 import { generateSimulatedYear2026 } from './data/mockYearData';
 import { generateSimulatedShpbYear2026 } from './data/mockShpbYear';
 import {
@@ -116,6 +127,40 @@ export default function App() {
   const [drawerRow, setDrawerRow] = useState<HarmonizationRow | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // ===== Supabase Cloud-First Sync State =====
+  const cloudConfigured = isSupabaseConfigured();
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    cloudConfigured ? 'syncing' : 'local'
+  );
+  const [syncError, setSyncError] = useState<string | null>(
+    cloudConfigured ? null : getSupabaseConfigWarning()
+  );
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [harmCloudIds, setHarmCloudIds] = useState<string[]>([]);
+  const [shpbCloudIds, setShpbCloudIds] = useState<string[]>([]);
+  const [harmProgress, setHarmProgress] = useState<ChunkProgressInfo | null>(null);
+  const [shpbProgress, setShpbProgress] = useState<ChunkProgressInfo | null>(null);
+
+  const adjDebounceTimers = useRef<Map<string, number>>(new Map());
+  const shpbMonthsRef = useRef<ShpbMonthDataset[]>([]);
+  const shpbAdjRef = useRef<ShpbRowAdjustment[]>([]);
+
+  useEffect(() => {
+    shpbMonthsRef.current = shpbMonths;
+  }, [shpbMonths]);
+
+  useEffect(() => {
+    shpbAdjRef.current = shpbAdjustments;
+  }, [shpbAdjustments]);
+
+  useEffect(() => {
+    const timers = adjDebounceTimers.current;
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      timers.clear();
+    };
+  }, []);
+
   const inShpbModule = isShpbPage(activePage);
 
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
@@ -126,49 +171,119 @@ export default function App() {
     }, 4500);
   }, []);
 
-  // Load Modul 1 data
-  useEffect(() => {
-    let active = true;
-    dataRepository
-      .listAll()
-      .then((list) => {
-        if (!active) return;
-        setDatasets(list);
-        if (list.length > 0) {
-          setSelectedYear(list[0].year);
-          setSelectedMonth(list[0].month);
-        }
-      })
-      .catch(() => {
-        if (active) notify('error', 'Gagal memuat penyimpanan lokal Modul Harmonisasi.');
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [notify]);
+  const runCloudSync = useCallback(
+    async (options?: { forceFull?: boolean; silent?: boolean }) => {
+      if (!isSupabaseConfigured()) {
+        setSyncStatus('local');
+        setSyncError(getSupabaseConfigWarning());
+        return;
+      }
 
-  // Load Modul 2 (SHPB) data
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const health = await checkSupabaseHealth();
+        if (!health.ok) {
+          setSyncStatus('error');
+          setSyncError(health.error || 'Gagal terhubung ke Supabase.');
+          if (!options?.silent) {
+            notify('error', health.error || 'Gagal terhubung ke Supabase.');
+          }
+          return;
+        }
+
+        const [harmRes, shpbRes] = await Promise.all([
+          dataRepository.syncFromCloud(Boolean(options?.forceFull), (p) =>
+            setHarmProgress(p)
+          ),
+          shpbRepository.syncFromCloud(Boolean(options?.forceFull), (p) =>
+            setShpbProgress(p)
+          ),
+        ]);
+
+        setHarmProgress(null);
+        setShpbProgress(null);
+        setDatasets(harmRes.datasets);
+        setHarmCloudIds(harmRes.cloudPeriodIds);
+        setShpbMonths(shpbRes.months);
+        setShpbAdjustments(shpbRes.adjustments);
+        setShpbCloudIds(shpbRes.cloudPeriodIds);
+        setLastSyncAt(
+          harmRes.lastSyncAt > shpbRes.lastSyncAt ? harmRes.lastSyncAt : shpbRes.lastSyncAt
+        );
+        setSyncStatus('connected');
+
+        if (harmRes.cacheClearedForProjectSwitch || shpbRes.cacheClearedForProjectSwitch) {
+          notify(
+            'info',
+            'Cache lokal lama dibersihkan otomatis karena project Supabase berubah.'
+          );
+        } else if (!options?.silent) {
+          const totalUpd = harmRes.updatedCount + shpbRes.updatedCount;
+          notify(
+            'success',
+            totalUpd > 0
+              ? `Sinkronisasi Supabase selesai (${harmRes.updatedCount} periode Harmonisasi, ${shpbRes.updatedCount} bulan SHPB diperbarui).`
+              : 'Seluruh data lokal sudah sama dengan Supabase.'
+          );
+        }
+      } catch (err) {
+        setHarmProgress(null);
+        setShpbProgress(null);
+        const msg =
+          err instanceof Error ? err.message : 'Gagal menyinkronkan data dari Supabase.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        if (!options?.silent) {
+          notify('error', msg);
+        }
+      }
+    },
+    [notify]
+  );
+
+  // Stale-While-Revalidate Startup: tampilkan IndexedDB segera, lalu sync Supabase di latar belakang
   useEffect(() => {
     let active = true;
-    Promise.all([shpbRepository.listMonths(), shpbRepository.listAdjustments()])
-      .then(([months, adjustments]) => {
+    Promise.all([
+      dataRepository.listAll(),
+      shpbRepository.listMonths(),
+      shpbRepository.listAdjustments(),
+      dataRepository.getLastSyncAt(),
+      shpbRepository.getLastSyncAt(),
+    ])
+      .then(([harmList, sMonths, sAdjs, harmLast, shpbLast]) => {
         if (!active) return;
-        setShpbMonths(months);
-        setShpbAdjustments(adjustments);
+        setDatasets(harmList);
+        if (harmList.length > 0) {
+          setSelectedYear(harmList[0].year);
+          setSelectedMonth(harmList[0].month);
+        }
+        setShpbMonths(sMonths);
+        setShpbAdjustments(sAdjs);
+        const latestSync = [harmLast, shpbLast].filter(Boolean).sort().pop() ?? null;
+        if (latestSync) setLastSyncAt(latestSync);
       })
       .catch(() => {
-        if (active) notify('error', 'Gagal memuat penyimpanan lokal Modul Analisis RH SHPB.');
+        if (active) notify('error', 'Gagal memuat cache lokal IndexedDB.');
       })
       .finally(() => {
-        if (active) setShpbLoading(false);
+        if (active) {
+          setIsLoading(false);
+          setShpbLoading(false);
+          if (isSupabaseConfigured()) {
+            void runCloudSync({ silent: true });
+          } else {
+            setSyncStatus('local');
+            setSyncError(getSupabaseConfigWarning());
+          }
+        }
       });
+
     return () => {
       active = false;
     };
-  }, [notify]);
+  }, [notify, runCloudSync]);
 
   // ===== Derived state: Shared Years =====
   const availableYears = useMemo(() => {
@@ -256,6 +371,34 @@ export default function App() {
 
   const handleSaveDatasets = useCallback(
     async (items: PeriodDataset[]) => {
+      const realItems = items.filter((i) => !i.isSimulated);
+      if (isSupabaseConfigured() && realItems.length > 0) {
+        setSyncStatus('syncing');
+        setSyncError(null);
+        try {
+          for (const ds of realItems) {
+            await dataRepository.savePeriodToCloud(ds, (p) => setHarmProgress(p));
+          }
+          setHarmCloudIds((prev) =>
+            Array.from(new Set([...prev, ...realItems.map((i) => i.id)]))
+          );
+          setLastSyncAt(new Date().toISOString());
+          setSyncStatus('connected');
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Gagal mengunggah data Harmonisasi ke Supabase.';
+          setSyncStatus('error');
+          setSyncError(msg);
+          setHarmProgress(null);
+          notify('error', msg);
+          throw err;
+        } finally {
+          setHarmProgress(null);
+        }
+      }
+
       await dataRepository.upsertMany(items);
       await refreshDatasets();
       if (items.length > 0) {
@@ -264,18 +407,89 @@ export default function App() {
         )[0];
         setSelectedYear(latest.year);
         setSelectedMonth(latest.month);
+        notify(
+          'success',
+          `${items.length} periode berhasil disimpan${
+            isSupabaseConfigured() && realItems.length > 0
+              ? ' ke Supabase & cache lokal'
+              : ' di penyimpanan lokal'
+          } (terakhir: ${MONTH_NAMES_ID[latest.month - 1]} ${latest.year} · ${latest.weekLabel}).`
+        );
       }
     },
-    [refreshDatasets]
+    [refreshDatasets, notify]
   );
 
   const handleDeleteDataset = useCallback(
     async (id: string) => {
-      await dataRepository.deleteById(id);
-      await refreshDatasets();
+      const target = datasets.find((d) => d.id === id);
+      try {
+        if (target) {
+          if (isSupabaseConfigured() && !target.isSimulated) {
+            setSyncStatus('syncing');
+          }
+          await dataRepository.deletePeriod(
+            target.id,
+            target.year,
+            target.month,
+            target.weekLabel,
+            target.isSimulated
+          );
+          setHarmCloudIds((prev) => prev.filter((x) => x !== id));
+          if (isSupabaseConfigured() && !target.isSimulated) {
+            setLastSyncAt(new Date().toISOString());
+            setSyncStatus('connected');
+          }
+          notify(
+            'info',
+            `Periode ${MONTH_NAMES_ID[target.month - 1]} ${target.year} (${target.weekLabel}) telah dihapus${
+              isSupabaseConfigured() && !target.isSimulated ? ' dari Supabase & lokal.' : '.'
+            }`
+          );
+        } else {
+          await dataRepository.deleteById(id);
+        }
+        await refreshDatasets();
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal menghapus periode dari Supabase.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        notify('error', msg);
+      }
     },
-    [refreshDatasets]
+    [datasets, refreshDatasets, notify]
   );
+
+  const handleMigrateHarmLocal = useCallback(async () => {
+    const cloudSet = new Set(harmCloudIds);
+    const localOnly = datasets.filter((d) => !d.isSimulated && !cloudSet.has(d.id));
+    if (localOnly.length === 0) {
+      notify('info', 'Tidak ada data lokal Harmonisasi baru untuk dimigrasikan.');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const count = await dataRepository.migrateLocalToCloud(localOnly, (p) =>
+        setHarmProgress(p)
+      );
+      setHarmCloudIds((prev) =>
+        Array.from(new Set([...prev, ...localOnly.map((i) => i.id)]))
+      );
+      setLastSyncAt(new Date().toISOString());
+      setSyncStatus('connected');
+      notify('success', `${count} periode Harmonisasi lokal berhasil dimigrasikan ke Supabase.`);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Migrasi Harmonisasi ke Supabase gagal.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify('error', msg);
+    } finally {
+      setHarmProgress(null);
+    }
+  }, [datasets, harmCloudIds, notify]);
 
   const handleLoadDemo = useCallback(async () => {
     const demo = generateSimulatedYear2026();
@@ -287,7 +501,7 @@ export default function App() {
     setSelectedRegionCode('6100');
     notify(
       'success',
-      'Data simulasi Januari–Desember 2026 (12 bulan, 39 komoditas, 15 wilayah) berhasil dimuat.'
+      'Data simulasi Januari–Desember 2026 (12 bulan, 39 komoditas, 15 wilayah) dimuat secara lokal (tidak diunggah ke Supabase).'
     );
   }, [refreshDatasets, notify]);
 
@@ -368,6 +582,41 @@ export default function App() {
 
   const handleShpbSaveUploads = useCallback(
     async (items: ShpbMonthDataset[], resetPeriodIds: string[]) => {
+      const resetSet = new Set(resetPeriodIds);
+      const realItems = items.filter((i) => !i.isSimulated);
+
+      if (isSupabaseConfigured() && realItems.length > 0) {
+        setSyncStatus('syncing');
+        setSyncError(null);
+        try {
+          for (const ds of realItems) {
+            const keepAdj = !resetSet.has(ds.id);
+            await shpbRepository.saveMonthToCloud(
+              ds,
+              keepAdj,
+              shpbAdjRef.current,
+              (p) => setShpbProgress(p),
+              { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+            );
+          }
+          setShpbCloudIds((prev) =>
+            Array.from(new Set([...prev, ...realItems.map((i) => i.id)]))
+          );
+          setLastSyncAt(new Date().toISOString());
+          setSyncStatus('connected');
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : 'Gagal mengunggah data SHPB ke Supabase.';
+          setSyncStatus('error');
+          setSyncError(msg);
+          setShpbProgress(null);
+          notify('error', msg);
+          throw err;
+        } finally {
+          setShpbProgress(null);
+        }
+      }
+
       await shpbRepository.upsertMonths(items);
       for (const pid of resetPeriodIds) {
         await shpbRepository.deleteAdjustmentsByPeriod(pid);
@@ -379,9 +628,17 @@ export default function App() {
         )[0];
         setSelectedYear(latest.tahun);
         setSelectedMonth(latest.bulan);
+        notify(
+          'success',
+          `${items.length} bulan data SHPB berhasil disimpan${
+            isSupabaseConfigured() && realItems.length > 0
+              ? ' ke Supabase & cache lokal.'
+              : ' secara lokal.'
+          }`
+        );
       }
     },
-    [refreshShpb]
+    [refreshShpb, notify, shpbTolerance, shpbExtremePct]
   );
 
   const handleShpbRestoreBackup = useCallback(
@@ -405,10 +662,117 @@ export default function App() {
 
   const handleShpbDeleteMonth = useCallback(
     async (periodId: string) => {
-      await shpbRepository.deleteMonth(periodId, true);
-      await refreshShpb();
+      const target = shpbMonths.find((m) => m.id === periodId);
+      try {
+        if (target && isSupabaseConfigured() && !target.isSimulated) {
+          setSyncStatus('syncing');
+        }
+        await shpbRepository.deleteMonth(
+          periodId,
+          true,
+          target
+            ? { tahun: target.tahun, bulan: target.bulan, isSimulated: target.isSimulated }
+            : undefined
+        );
+        setShpbCloudIds((prev) => prev.filter((x) => x !== periodId));
+        if (target && isSupabaseConfigured() && !target.isSimulated) {
+          setLastSyncAt(new Date().toISOString());
+          setSyncStatus('connected');
+        }
+        await refreshShpb();
+        if (target) {
+          notify(
+            'info',
+            `Data SHPB ${MONTH_NAMES_ID[target.bulan - 1]} ${target.tahun} telah dihapus${
+              isSupabaseConfigured() && !target.isSimulated
+                ? ' dari Supabase & cache lokal.'
+                : '.'
+            }`
+          );
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal menghapus bulan SHPB dari Supabase.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        notify('error', msg);
+      }
     },
-    [refreshShpb]
+    [shpbMonths, refreshShpb, notify]
+  );
+
+  const handleMigrateShpbLocal = useCallback(async () => {
+    const cloudSet = new Set(shpbCloudIds);
+    const localOnly = shpbMonths.filter((m) => !m.isSimulated && !cloudSet.has(m.id));
+    if (localOnly.length === 0) {
+      notify('info', 'Tidak ada data lokal SHPB baru untuk dimigrasikan.');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const count = await shpbRepository.migrateLocalToCloud(
+        localOnly,
+        shpbAdjustments,
+        (p) => setShpbProgress(p),
+        { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+      );
+      setShpbCloudIds((prev) =>
+        Array.from(new Set([...prev, ...localOnly.map((m) => m.id)]))
+      );
+      setLastSyncAt(new Date().toISOString());
+      setSyncStatus('connected');
+      notify('success', `${count} bulan SHPB lokal berhasil dimigrasikan ke Supabase.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Migrasi SHPB ke Supabase gagal.';
+      setSyncStatus('error');
+      setSyncError(msg);
+      notify('error', msg);
+    } finally {
+      setShpbProgress(null);
+    }
+  }, [shpbMonths, shpbAdjustments, shpbCloudIds, shpbTolerance, shpbExtremePct, notify]);
+
+  const handleShpbRebuildSummary = useCallback(
+    async (tahun: number, bulan: number) => {
+      if (!isSupabaseConfigured()) {
+        notify('info', 'Mode Lokal aktif: ringkasan dihitung langsung di browser.');
+        return;
+      }
+      const pid = makeShpbPeriodId(tahun, bulan);
+      const localDs = shpbMonths.find((m) => m.id === pid);
+      const localAdjMap: Record<string, ShpbRowAdjustment> = {};
+      for (const a of shpbAdjustments) {
+        if (a.periodId === pid) localAdjMap[a.rowKey] = a;
+      }
+      setSyncStatus('syncing');
+      setSyncError(null);
+      try {
+        const count = await shpbRepository.rebuildMonthlySummaryCloud(
+          tahun,
+          bulan,
+          localDs,
+          localAdjMap,
+          (p) => setShpbProgress(p),
+          { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+        );
+        setLastSyncAt(new Date().toISOString());
+        setSyncStatus('connected');
+        notify(
+          'success',
+          `Ringkasan ${MONTH_NAMES_ID[bulan - 1]} ${tahun} berhasil dibangun ulang (${count} baris).`
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Gagal membangun ulang ringkasan SHPB.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        notify('error', msg);
+      } finally {
+        setShpbProgress(null);
+      }
+    },
+    [shpbMonths, shpbAdjustments, shpbTolerance, shpbExtremePct, notify]
   );
 
   const handleShpbLoadDemo = useCallback(async () => {
@@ -421,43 +785,160 @@ export default function App() {
     setShpbFilterKab('');
     notify(
       'success',
-      'Data simulasi SHPB Januari–Desember 2026 (12 bulan, 14 kab/kota, 32 komoditas) berhasil dimuat.'
+      'Data simulasi SHPB Januari–Desember 2026 dimuat secara lokal (tidak diunggah ke Supabase).'
     );
   }, [refreshShpb, notify]);
 
   const handleShpbResetAll = useCallback(async () => {
+    adjDebounceTimers.current.forEach((t) => window.clearTimeout(t));
+    adjDebounceTimers.current.clear();
     await shpbRepository.clearAll();
     setShpbMonths([]);
     setShpbAdjustments([]);
     setShpbFilterKom('');
     setShpbFilterKab('');
-    notify('info', 'Seluruh data lokal Analisis RH SHPB telah dikosongkan.');
+    notify('info', 'Seluruh data cache lokal Analisis RH SHPB telah dikosongkan.');
   }, [notify]);
 
   const handleShpbUpsertAdjustment = useCallback(
     async (adj: ShpbRowAdjustment) => {
+      // Optimistic update UI + IndexedDB seketika
+      setShpbAdjustments((prev) => {
+        const idx = prev.findIndex((a) => a.id === adj.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = adj;
+          return copy;
+        }
+        return [...prev, adj];
+      });
       await shpbRepository.upsertAdjustment(adj);
-      const next = await shpbRepository.listAdjustments();
-      setShpbAdjustments(next);
+
+      // Debounce 400ms untuk menulis ke Supabase + recompute hanya 2 baris summary
+      const targetDs = shpbMonthsRef.current.find((m) => m.id === adj.periodId);
+      if (!targetDs || targetDs.isSimulated || !isSupabaseConfigured()) return;
+
+      const prevTimer = adjDebounceTimers.current.get(adj.id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+
+      const timerId = window.setTimeout(async () => {
+        adjDebounceTimers.current.delete(adj.id);
+        const latestDs = shpbMonthsRef.current.find((m) => m.id === adj.periodId);
+        if (!latestDs || latestDs.isSimulated) return;
+
+        const monthAdjMap: Record<string, ShpbRowAdjustment> = {};
+        for (const a of shpbAdjRef.current) {
+          if (a.periodId === adj.periodId) monthAdjMap[a.rowKey] = a;
+        }
+        monthAdjMap[adj.rowKey] = adj;
+
+        try {
+          setSyncStatus('syncing');
+          await shpbRepository.upsertAdjustmentAndRecomputeSummary(
+            latestDs.tahun,
+            latestDs.bulan,
+            adj,
+            latestDs,
+            monthAdjMap,
+            { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+          );
+          setLastSyncAt(new Date().toISOString());
+          setSyncStatus('connected');
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Gagal menyinkronkan adjustment ke Supabase.';
+          setSyncStatus('error');
+          setSyncError(msg);
+          notify('error', msg);
+        }
+      }, 400);
+
+      adjDebounceTimers.current.set(adj.id, timerId);
     },
-    []
+    [shpbTolerance, shpbExtremePct, notify]
   );
 
   const handleShpbResetRowAdjustment = useCallback(
     async (rowKey: string) => {
       const id = `${activeShpbPeriodId}::${rowKey}`;
+      const pending = adjDebounceTimers.current.get(id);
+      if (pending) {
+        window.clearTimeout(pending);
+        adjDebounceTimers.current.delete(id);
+      }
+
+      setShpbAdjustments((prev) => prev.filter((a) => a.id !== id));
       await shpbRepository.deleteAdjustment(id);
-      const next = await shpbRepository.listAdjustments();
-      setShpbAdjustments(next);
+
+      const targetDs = shpbMonthsRef.current.find((m) => m.id === activeShpbPeriodId);
+      if (targetDs && !targetDs.isSimulated && isSupabaseConfigured()) {
+        const nextMonthAdjMap: Record<string, ShpbRowAdjustment> = {};
+        for (const a of shpbAdjRef.current) {
+          if (a.periodId === activeShpbPeriodId && a.rowKey !== rowKey) {
+            nextMonthAdjMap[a.rowKey] = a;
+          }
+        }
+        try {
+          setSyncStatus('syncing');
+          await shpbRepository.deleteAdjustmentAndRecomputeSummary(
+            targetDs.tahun,
+            targetDs.bulan,
+            rowKey,
+            targetDs,
+            nextMonthAdjMap,
+            { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+          );
+          setLastSyncAt(new Date().toISOString());
+          setSyncStatus('connected');
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Gagal mereset adjustment di Supabase.';
+          setSyncStatus('error');
+          setSyncError(msg);
+          notify('error', msg);
+        }
+      }
     },
-    [activeShpbPeriodId]
+    [activeShpbPeriodId, shpbTolerance, shpbExtremePct, notify]
   );
 
   const handleShpbResetAllAdjustments = useCallback(async () => {
+    adjDebounceTimers.current.forEach((t) => window.clearTimeout(t));
+    adjDebounceTimers.current.clear();
+
+    setShpbAdjustments((prev) => prev.filter((a) => a.periodId !== activeShpbPeriodId));
     await shpbRepository.deleteAdjustmentsByPeriod(activeShpbPeriodId);
-    const next = await shpbRepository.listAdjustments();
-    setShpbAdjustments(next);
-  }, [activeShpbPeriodId]);
+
+    const targetDs = shpbMonthsRef.current.find((m) => m.id === activeShpbPeriodId);
+    if (targetDs && !targetDs.isSimulated && isSupabaseConfigured()) {
+      try {
+        setSyncStatus('syncing');
+        await shpbRepository.resetAllAdjustmentsAndRebuildMonth(
+          targetDs.tahun,
+          targetDs.bulan,
+          targetDs,
+          (p) => setShpbProgress(p),
+          { tolerance: shpbTolerance, extremePct: shpbExtremePct }
+        );
+        setLastSyncAt(new Date().toISOString());
+        setSyncStatus('connected');
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal mereset seluruh adjustment di Supabase.';
+        setSyncStatus('error');
+        setSyncError(msg);
+        notify('error', msg);
+      } finally {
+        setShpbProgress(null);
+      }
+    }
+  }, [activeShpbPeriodId, shpbTolerance, shpbExtremePct, notify]);
 
   const handleShpbViewRespondents = (kodeKom: string, kodeKab = '') => {
     setShpbFilterKom(kodeKom);
@@ -679,6 +1160,67 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Combined Supabase Cloud Sync Badge */}
+            {syncStatus === 'connected' && (
+              <button
+                type="button"
+                onClick={() => void runCloudSync({ forceFull: false, silent: false })}
+                title={
+                  lastSyncAt
+                    ? `Terhubung ke Supabase · Sinkron terakhir: ${new Date(lastSyncAt).toLocaleString('id-ID')}. Klik untuk sinkron ulang.`
+                    : 'Terhubung ke Supabase. Klik untuk sinkron ulang.'
+                }
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/80 px-2.5 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Cloud className="h-3.5 w-3.5 text-teal-700" />
+                <span>Cloud Tersambung</span>
+                {lastSyncAt && (
+                  <span className="font-mono text-[11px] font-medium text-teal-700 tabular-nums">
+                    {new Date(lastSyncAt).toLocaleTimeString('id-ID', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {syncStatus === 'syncing' && (
+              <div
+                title="Sedang menyinkronkan data dengan Supabase..."
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-900 whitespace-nowrap"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-700" />
+                <span>Menyinkronkan...</span>
+              </div>
+            )}
+
+            {syncStatus === 'local' && (
+              <div
+                title={syncError || 'Mode Lokal (Offline / ENV belum diset)'}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 whitespace-nowrap"
+              >
+                <CloudOff className="h-3.5 w-3.5 text-amber-700" />
+                <span>Mode Lokal</span>
+              </div>
+            )}
+
+            {syncStatus === 'error' && (
+              <div className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900 whitespace-nowrap">
+                <span title={syncError || 'Gagal menyinkronkan ke Supabase'}>
+                  Gagal Sync
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void runCloudSync({ forceFull: false, silent: false })}
+                  className="inline-flex items-center gap-1 rounded bg-rose-700 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-rose-800 cursor-pointer"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" />
+                  Coba Lagi
+                </button>
+              </div>
+            )}
+
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(Number(e.target.value))}
@@ -828,8 +1370,14 @@ export default function App() {
             <UploadManageView
               datasets={datasets}
               selectedYear={selectedYear}
+              cloudConfigured={cloudConfigured}
+              cloudPeriodIds={harmCloudIds}
+              isSyncing={syncStatus === 'syncing'}
+              uploadProgress={harmProgress}
               onSaveDatasets={handleSaveDatasets}
               onDeleteDataset={handleDeleteDataset}
+              onSyncFromCloud={() => runCloudSync({ forceFull: true, silent: false })}
+              onMigrateLocalToCloud={handleMigrateHarmLocal}
               onLoadDemo={handleLoadDemo}
               onResetAll={handleResetAll}
               onViewPeriodInDashboard={handleViewPeriodInDashboard}
@@ -898,11 +1446,19 @@ export default function App() {
               months={shpbMonths}
               adjustments={shpbAdjustments}
               selectedYear={selectedYear}
+              selectedMonth={selectedMonth}
               tolerance={shpbTolerance}
               extremePct={shpbExtremePct}
+              cloudConfigured={cloudConfigured}
+              cloudPeriodIds={shpbCloudIds}
+              isSyncing={syncStatus === 'syncing'}
+              uploadProgress={shpbProgress}
               onSaveUploads={handleShpbSaveUploads}
               onRestoreBackup={handleShpbRestoreBackup}
               onDeleteMonth={handleShpbDeleteMonth}
+              onSyncFromCloud={() => runCloudSync({ forceFull: true, silent: false })}
+              onMigrateLocalToCloud={handleMigrateShpbLocal}
+              onRebuildSummaryMonth={handleShpbRebuildSummary}
               onLoadDemo={handleShpbLoadDemo}
               onResetAll={handleShpbResetAll}
               onOpenAnalysis={handleShpbOpenAnalysis}
