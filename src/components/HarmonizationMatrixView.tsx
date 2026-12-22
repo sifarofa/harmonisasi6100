@@ -239,36 +239,36 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
       </div>
 
       {/* Seamless Full-Window Matrix Table */}
-      <div className="matrix-scroll overflow-x-auto border-y border-slate-300">
-        <table className="w-full border-collapse text-[13px]">
-          <thead className="bg-slate-100 border-b border-slate-300">
+      <div className="matrix-scroll max-h-[calc(100vh-196px)] min-h-[360px] overflow-auto border-y border-slate-300 bg-white">
+        <table className="w-full border-separate border-spacing-0 text-[13px]">
+          <thead className="sticky top-0 z-20 bg-slate-100">
             <tr>
-              <th className="px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 w-12">
+              <th className="sticky top-0 z-20 bg-slate-100 border-b border-slate-300 px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 w-12">
                 No
               </th>
-              <th className="px-3 py-3 text-left text-xs font-bold uppercase tracking-wide text-slate-900 border-r border-slate-300">
+              <th className="sticky top-0 z-20 bg-slate-100 border-b border-r border-slate-300 px-3 py-3 text-left text-xs font-bold uppercase tracking-wide text-slate-900">
                 Komoditas
               </th>
-              <th className="px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900">
+              <th className="sticky top-0 z-20 bg-slate-100 border-b border-slate-300 px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900">
                 Status Keselarasan
               </th>
               {SURVEY_LEVELS.map((lvl) => (
                 <th
                   key={lvl}
-                  className="px-2 py-3 text-center text-xs font-bold text-slate-950 font-mono"
+                  className="sticky top-0 z-20 bg-slate-100 border-b border-slate-300 px-2 py-3 text-center text-xs font-bold text-slate-950 font-mono"
                 >
                   {lvl}
                 </th>
               ))}
-              <th className="px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 whitespace-nowrap">
+              <th className="sticky top-0 z-20 bg-slate-100 border-b border-slate-300 px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 whitespace-nowrap">
                 Keselarasan Kab/Kota
               </th>
-              <th className="px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 whitespace-nowrap">
+              <th className="sticky top-0 z-20 bg-slate-100 border-b border-slate-300 px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-slate-900 whitespace-nowrap">
                 Detail Wilayah
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-200">
+          <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-slate-200">
             {commoditySummaries.length === 0 ? (
               <tr>
                 <td colSpan={10} className="px-4 py-12 text-center text-sm font-medium text-slate-700">
@@ -438,28 +438,28 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
                           </div>
 
                           {/* Inner Kab/Kota Table */}
-                          <div className="matrix-scroll overflow-x-auto mt-3">
-                            <table className="w-full border-collapse text-[13px] bg-white border border-slate-300">
-                              <thead>
-                                <tr className="border-b border-slate-300 bg-slate-100">
-                                  <th className="px-2.5 py-2.5 text-center text-xs font-bold text-slate-900 w-10">
+                          <div className="matrix-scroll max-h-[60vh] overflow-auto mt-3 border border-slate-300 bg-white">
+                            <table className="w-full border-separate border-spacing-0 text-[13px] bg-white">
+                              <thead className="sticky top-0 z-10 bg-slate-100">
+                                <tr>
+                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-2.5 py-2.5 text-center text-xs font-bold text-slate-900 w-10">
                                     No
                                   </th>
-                                  <th className="px-3 py-2.5 text-left text-xs font-bold text-slate-900">
+                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-3 py-2.5 text-left text-xs font-bold text-slate-900">
                                     Kabupaten / Kota
                                   </th>
-                                  <th className="px-2.5 py-2.5 text-center text-xs font-bold text-slate-900">
+                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-2.5 py-2.5 text-center text-xs font-bold text-slate-900">
                                     Status
                                   </th>
                                   {SURVEY_LEVELS.map((lvl) => (
                                     <th
                                       key={lvl}
-                                      className="px-1.5 py-2.5 text-center text-xs font-bold text-slate-950 font-mono"
+                                      className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-1.5 py-2.5 text-center text-xs font-bold text-slate-950 font-mono"
                                     >
                                       {lvl}
                                     </th>
                                   ))}
-                                  <th className="px-3 py-2.5 text-left text-xs font-bold text-slate-900 min-w-[260px]">
+                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-3 py-2.5 text-left text-xs font-bold text-slate-900 min-w-[260px]">
                                     <span className="inline-flex items-center gap-1.5">
                                       <PencilLine className="h-3.5 w-3.5 text-teal-800" />
                                       Catatan Dinamis
@@ -467,7 +467,7 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
                                   </th>
                                 </tr>
                               </thead>
-                              <tbody className="divide-y divide-slate-200">
+                              <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-slate-200">
                                 {filteredDetailRows.map((row, idx) => {
                                   const rowKey = `${row.commodityId}:${row.regionCode}`;
                                   const draft = draftNotes[rowKey] ?? '';
