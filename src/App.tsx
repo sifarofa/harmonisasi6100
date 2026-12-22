@@ -109,6 +109,9 @@ export default function App() {
     useState<KalbarGeomeanMode>('OBSERVATION');
   const [shpbFilterKom, setShpbFilterKom] = useState('');
   const [shpbFilterKab, setShpbFilterKab] = useState('');
+  const [shpbExpandedKom, setShpbExpandedKom] = useState<string | null>(null);
+  const [shpbReturnKom, setShpbReturnKom] = useState<string | null>(null);
+  const [shpbNotes, setShpbNotes] = useState<Record<string, string>>({});
 
   // ===== Navigasi & Global Period =====
   const [activePage, setActivePage] = useState<ActivePage>('dashboard');
@@ -249,10 +252,11 @@ export default function App() {
       dataRepository.listAll(),
       shpbRepository.listMonths(),
       shpbRepository.listAdjustments(),
+      shpbRepository.listNotes(),
       dataRepository.getLastSyncAt(),
       shpbRepository.getLastSyncAt(),
     ])
-      .then(([harmList, sMonths, sAdjs, harmLast, shpbLast]) => {
+      .then(([harmList, sMonths, sAdjs, sNotes, harmLast, shpbLast]) => {
         if (!active) return;
         setDatasets(harmList);
         if (harmList.length > 0) {
@@ -261,6 +265,7 @@ export default function App() {
         }
         setShpbMonths(sMonths);
         setShpbAdjustments(sAdjs);
+        setShpbNotes(sNotes);
         const latestSync = [harmLast, shpbLast].filter(Boolean).sort().pop() ?? null;
         if (latestSync) setLastSyncAt(latestSync);
       })
@@ -795,6 +800,9 @@ export default function App() {
     await shpbRepository.clearAll();
     setShpbMonths([]);
     setShpbAdjustments([]);
+    setShpbNotes({});
+    setShpbExpandedKom(null);
+    setShpbReturnKom(null);
     setShpbFilterKom('');
     setShpbFilterKab('');
     notify('info', 'Seluruh data cache lokal Analisis RH SHPB telah dikosongkan.');
@@ -940,13 +948,38 @@ export default function App() {
     }
   }, [activeShpbPeriodId, shpbTolerance, shpbExtremePct, notify]);
 
+  const handleShpbSaveNote = useCallback(
+    async (kodeKom: string, kodeKab: string, note: string) => {
+      const updated = await shpbRepository.saveNote(
+        activeShpbPeriodId,
+        kodeKom,
+        kodeKab,
+        note
+      );
+      setShpbNotes(updated);
+      notify('success', note.trim() ? 'Catatan SHPB berhasil disimpan.' : 'Catatan SHPB berhasil dihapus.');
+    },
+    [activeShpbPeriodId, notify]
+  );
+
   const handleShpbViewRespondents = (kodeKom: string, kodeKab = '') => {
+    setShpbExpandedKom(kodeKom);
+    setShpbReturnKom(kodeKom);
     setShpbFilterKom(kodeKom);
     setShpbFilterKab(kodeKab);
     setActivePage('shpb-respondents');
   };
 
+  const handleShpbBackToKalbarSummary = (kodeKom?: string) => {
+    const targetKom = kodeKom || shpbReturnKom || shpbFilterKom || shpbExpandedKom;
+    if (targetKom) {
+      setShpbExpandedKom(targetKom);
+    }
+    setActivePage('shpb-kalbar');
+  };
+
   const handleShpbSelectMatrixCell = (kodeKom: string, kodeKab: string) => {
+    setShpbReturnKom(null);
     setShpbFilterKom(kodeKom);
     setShpbFilterKab(kodeKab);
     setActivePage('shpb-respondents');
@@ -1385,6 +1418,7 @@ export default function App() {
             />
           ) : activePage === 'shpb-kalbar' ? (
             <ShpbKalbarView
+              periodId={activeShpbPeriodId}
               tahun={selectedYear}
               bulan={selectedMonth}
               hasAnyData={shpbMonths.length > 0}
@@ -1393,6 +1427,10 @@ export default function App() {
               tolerance={shpbTolerance}
               extremePct={shpbExtremePct}
               geomeanMode={shpbGeomeanMode}
+              expandedKodeKom={shpbExpandedKom}
+              notes={shpbNotes}
+              onChangeExpandedKodeKom={setShpbExpandedKom}
+              onSaveNote={handleShpbSaveNote}
               onChangeTolerance={setShpbTolerance}
               onChangeExtremePct={setShpbExtremePct}
               onChangeGeomeanMode={setShpbGeomeanMode}
@@ -1409,11 +1447,15 @@ export default function App() {
               effectiveRows={activeShpbEffectiveRows}
               filterKom={shpbFilterKom}
               filterKab={shpbFilterKab}
+              returnKodeKom={shpbReturnKom}
+              notes={shpbNotes}
               tolerance={shpbTolerance}
               extremePct={shpbExtremePct}
               geomeanMode={shpbGeomeanMode}
               onChangeFilterKom={setShpbFilterKom}
               onChangeFilterKab={setShpbFilterKab}
+              onBackToKalbarSummary={handleShpbBackToKalbarSummary}
+              onSaveNote={handleShpbSaveNote}
               onUpsertAdjustment={handleShpbUpsertAdjustment}
               onResetRowAdjustment={handleShpbResetRowAdjustment}
               onResetAllAdjustments={handleShpbResetAllAdjustments}

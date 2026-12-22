@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   Copy,
   Download,
   FileSpreadsheet,
+  PencilLine,
   Printer,
   RotateCcw,
   Save,
@@ -27,6 +29,7 @@ import {
 import { parseShpbPrice } from '../../utils/shpbParser';
 import { exportShpbRespondentsExcel } from '../../utils/exportExcel';
 import { exportShpbRespondentsPdf } from '../../utils/exportPdf';
+import { makeShpbNoteKey } from '../../services/shpbRepository';
 import { ShpbDirectionPill } from './ShpbBadges';
 import { ConfirmDialog } from '../ConfirmDialog';
 
@@ -80,11 +83,15 @@ interface ShpbRespondentsViewProps {
   effectiveRows: ShpbEffectiveRow[];
   filterKom: string;
   filterKab: string;
+  returnKodeKom?: string | null;
+  notes?: Record<string, string>;
   tolerance: number;
   extremePct: number;
   geomeanMode: KalbarGeomeanMode;
   onChangeFilterKom: (kode: string) => void;
   onChangeFilterKab: (kode: string) => void;
+  onBackToKalbarSummary?: (kodeKom?: string) => void;
+  onSaveNote?: (kodeKom: string, kodeKab: string, note: string) => Promise<void>;
   onUpsertAdjustment: (adj: ShpbRowAdjustment) => Promise<void>;
   onResetRowAdjustment: (rowKey: string) => Promise<void>;
   onResetAllAdjustments: () => Promise<void>;
@@ -100,9 +107,13 @@ export const ShpbRespondentsView: React.FC<ShpbRespondentsViewProps> = ({
   effectiveRows,
   filterKom,
   filterKab,
+  returnKodeKom,
+  notes = {},
   tolerance,
   onChangeFilterKom,
   onChangeFilterKab,
+  onBackToKalbarSummary,
+  onSaveNote,
   onUpsertAdjustment,
   onResetRowAdjustment,
   onResetAllAdjustments,
@@ -117,6 +128,27 @@ export const ShpbRespondentsView: React.FC<ShpbRespondentsViewProps> = ({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  // Synced summary note draft for active commodity + region (6100 or kab/kota)
+  const activeNoteScopeKab = filterKab || '6100';
+  const activeNoteKey = filterKom ? makeShpbNoteKey(periodId, filterKom, activeNoteScopeKab) : '';
+  const savedScopeNote = activeNoteKey ? notes[activeNoteKey] ?? '' : '';
+  const [noteDraft, setNoteDraft] = useState(savedScopeNote);
+  const [savingScopeNote, setSavingScopeNote] = useState(false);
+
+  useEffect(() => {
+    setNoteDraft(savedScopeNote);
+  }, [activeNoteKey, savedScopeNote]);
+
+  const handleSaveScopeNote = async () => {
+    if (!filterKom || !onSaveNote) return;
+    setSavingScopeNote(true);
+    try {
+      await onSaveNote(filterKom, activeNoteScopeKab, noteDraft);
+    } finally {
+      setSavingScopeNote(false);
+    }
+  };
 
   // Inline edit draft per rowKey
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
@@ -313,6 +345,16 @@ export const ShpbRespondentsView: React.FC<ShpbRespondentsViewProps> = ({
       {/* Header */}
       <div className="flex flex-col gap-3 border-b border-slate-300 pb-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
+          {onBackToKalbarSummary && (returnKodeKom || filterKom) && (
+            <button
+              type="button"
+              onClick={() => onBackToKalbarSummary(filterKom || returnKodeKom || undefined)}
+              className="mb-2 inline-flex items-center gap-1.5 rounded-md border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-950 hover:bg-teal-100 transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Kembali ke Ringkasan Kab/Kota (RH Kalbar)
+            </button>
+          )}
           <p className="text-sm font-medium text-slate-700">
             Analisis RH SHPB · {MONTH_NAMES_ID[bulan - 1]} {tahun}
             <span className="mx-1.5" aria-hidden="true">·</span>
@@ -444,6 +486,55 @@ export const ShpbRespondentsView: React.FC<ShpbRespondentsViewProps> = ({
           ) : (
             <div className="flex items-center lg:pl-5 text-sm font-medium text-slate-700">
               Pilih satu Kabupaten/Kota pada filter di bawah untuk melihat kalkulasi RH khusus wilayah tersebut.
+            </div>
+          )}
+
+          {/* Inline Synced Catatan untuk Komoditas / Kab-Kota yang sedang dicek */}
+          {onSaveNote && (
+            <div className="lg:col-span-2 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                <PencilLine className="h-3.5 w-3.5 text-teal-800" />
+                Catatan{' '}
+                {liveSummary.kabCell
+                  ? `${liveSummary.kabCell.kodeKab} ${liveSummary.kabCell.kabupaten}`
+                  : 'Kalbar (6100)'}
+                :
+              </span>
+              <input
+                type="text"
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSaveScopeNote();
+                  }
+                }}
+                placeholder={
+                  liveSummary.kabCell
+                    ? `Tulis catatan temuan untuk ${liveSummary.kabCell.kabupaten}...`
+                    : 'Tulis catatan evaluasi komoditas level Kalbar...'
+                }
+                className="flex-1 min-w-[220px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
+              />
+              <button
+                type="button"
+                disabled={
+                  savingScopeNote ||
+                  (noteDraft.trim() === savedScopeNote.trim() &&
+                    !noteDraft.trim() &&
+                    !savedScopeNote)
+                }
+                onClick={() => void handleSaveScopeNote()}
+                className={`inline-flex items-center gap-1 rounded-md border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  noteDraft.trim() !== savedScopeNote.trim()
+                    ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
+                }`}
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingScopeNote ? 'Menyimpan...' : 'Simpan Catatan'}
+              </button>
             </div>
           )}
         </div>

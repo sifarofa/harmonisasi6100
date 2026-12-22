@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -22,7 +22,9 @@ import {
   Download,
   FileSpreadsheet,
   Minus,
+  PencilLine,
   Printer,
+  Save,
   Search,
   Sparkles,
   Users,
@@ -38,6 +40,7 @@ import { REGENCY_REGIONS } from '../../constants/regions';
 import { formatRh, formatRupiah, formatSignedPct } from '../../utils/shpbAnalytics';
 import { exportShpbKalbarExcel } from '../../utils/exportExcel';
 import { exportShpbKalbarPdf } from '../../utils/exportPdf';
+import { makeShpbNoteKey } from '../../services/shpbRepository';
 import { ShpbAdjustedBadge, ShpbDirectionPill } from './ShpbBadges';
 
 type QuickFilter =
@@ -69,6 +72,7 @@ type KabSortKey =
   | 'deltaPct';
 
 interface ShpbKalbarViewProps {
+  periodId: string;
   tahun: number;
   bulan: number;
   hasAnyData: boolean;
@@ -77,6 +81,10 @@ interface ShpbKalbarViewProps {
   tolerance: number;
   extremePct: number;
   geomeanMode: KalbarGeomeanMode;
+  expandedKodeKom: string | null;
+  notes: Record<string, string>;
+  onChangeExpandedKodeKom: (kode: string | null) => void;
+  onSaveNote: (kodeKom: string, kodeKab: string, note: string) => Promise<void>;
   onChangeTolerance: (t: number) => void;
   onChangeExtremePct: (p: number) => void;
   onChangeGeomeanMode: (mode: KalbarGeomeanMode) => void;
@@ -108,6 +116,7 @@ const SortIndicator: React.FC<{ active: boolean; asc: boolean }> = ({
 };
 
 export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
+  periodId,
   tahun,
   bulan,
   hasAnyData,
@@ -115,6 +124,10 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
   summaries,
   tolerance,
   extremePct,
+  expandedKodeKom,
+  notes,
+  onChangeExpandedKodeKom,
+  onSaveNote,
   onChangeTolerance,
   onChangeExtremePct,
   onViewRespondents,
@@ -127,9 +140,35 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
 
   // Inline Kab/Kota contributor summary state
-  const [expandedKodeKom, setExpandedKodeKom] = useState<string | null>(null);
   const [kabSortKey, setKabSortKey] = useState<KabSortKey>('deltaPct');
   const [kabSortAsc, setKabSortAsc] = useState(false);
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [savingNoteKey, setSavingNoteKey] = useState<string | null>(null);
+  const expandedRowRef = useRef<HTMLTableRowElement | null>(null);
+
+  // Sinkronkan draft catatan saat komoditas dibuka / periode berubah / notes berubah
+  useEffect(() => {
+    if (!expandedKodeKom) return;
+    setDraftNotes((prev) => {
+      const next = { ...prev };
+      const provKey = makeShpbNoteKey(periodId, expandedKodeKom, '6100');
+      next[provKey] = notes[provKey] ?? '';
+      for (const reg of REGENCY_REGIONS) {
+        const kKey = makeShpbNoteKey(periodId, expandedKodeKom, reg.code);
+        next[kKey] = notes[kKey] ?? '';
+      }
+      return next;
+    });
+  }, [expandedKodeKom, periodId, notes]);
+
+  // Saat kembali dari Detail Responden, gulir otomatis ke ringkasan komoditas yang sedang dibuka
+  useEffect(() => {
+    if (!expandedKodeKom) return;
+    const t = window.setTimeout(() => {
+      expandedRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [expandedKodeKom]);
 
   const kpis = useMemo(() => {
     let naik = 0;
@@ -251,13 +290,33 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
 
   const handleToggleExpand = (summary: ShpbKalbarCommoditySummary) => {
     if (expandedKodeKom === summary.kodeKom) {
-      setExpandedKodeKom(null);
+      onChangeExpandedKodeKom(null);
       return;
     }
-    setExpandedKodeKom(summary.kodeKom);
+    onChangeExpandedKodeKom(summary.kodeKom);
     // Urutkan otomatis agar penyumbang kenaikan / penurunan terbesar langsung tampil di atas
     setKabSortKey('deltaPct');
     setKabSortAsc(summary.direction === 'TURUN');
+  };
+
+  const handleSaveRowNote = async (kodeKom: string, kodeKab: string) => {
+    const noteKey = makeShpbNoteKey(periodId, kodeKom, kodeKab);
+    const val = draftNotes[noteKey] ?? '';
+    setSavingNoteKey(noteKey);
+    try {
+      await onSaveNote(kodeKom, kodeKab, val);
+    } finally {
+      setSavingNoteKey(null);
+    }
+  };
+
+  const countNotesForCommodity = (kodeKom: string): number => {
+    const prefix = `${periodId}::${kodeKom}::`;
+    let count = 0;
+    for (const [k, v] of Object.entries(notes)) {
+      if (k.startsWith(prefix) && v.trim()) count += 1;
+    }
+    return count;
   };
 
   if (!hasAnyData) {
@@ -739,6 +798,15 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                               HPB
                             </span>
                           )}
+                          {countNotesForCommodity(r.kodeKom) > 0 && (
+                            <span
+                              className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded px-1.5 py-0.5 tabular-nums"
+                              title={`${countNotesForCommodity(r.kodeKom)} catatan tersimpan`}
+                            >
+                              <PencilLine className="h-3 w-3" />
+                              {countNotesForCommodity(r.kodeKom)}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-2 py-2.5 text-center font-mono text-xs font-semibold text-slate-800 whitespace-nowrap">
@@ -798,8 +866,15 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                     </tr>
 
                     {/* Expanded Inline Kab/Kota Contributor Summary */}
-                    {isOpen && (
-                      <tr className="bg-slate-50">
+                    {isOpen && (() => {
+                      const provNoteKey = makeShpbNoteKey(periodId, r.kodeKom, '6100');
+                      const provDraft = draftNotes[provNoteKey] ?? '';
+                      const provSaved = notes[provNoteKey] ?? '';
+                      const provDirty = provDraft.trim() !== provSaved.trim();
+                      const provSaving = savingNoteKey === provNoteKey;
+
+                      return (
+                      <tr ref={expandedRowRef} className="bg-slate-50">
                         <td colSpan={10} className="px-3 py-4 border-y-2 border-teal-700/40 sm:px-5">
                           <div className="flex flex-col gap-3 border-b border-slate-300 pb-3 lg:flex-row lg:items-start lg:justify-between">
                             <div className="space-y-1.5">
@@ -840,6 +915,45 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                                   </span>
                                 )}
                               </div>
+
+                              {/* Catatan Komoditas Level Kalbar (6100) */}
+                              <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-800">
+                                  <PencilLine className="h-3.5 w-3.5 text-teal-800" />
+                                  Catatan Kalbar:
+                                </span>
+                                <input
+                                  type="text"
+                                  value={provDraft}
+                                  onChange={(e) =>
+                                    setDraftNotes((prev) => ({
+                                      ...prev,
+                                      [provNoteKey]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void handleSaveRowNote(r.kodeKom, '6100');
+                                    }
+                                  }}
+                                  placeholder="Tulis catatan evaluasi komoditas level Kalbar..."
+                                  className="w-full sm:w-96 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={provSaving || (!provDirty && !provDraft.trim() && !provSaved)}
+                                  onClick={() => void handleSaveRowNote(r.kodeKom, '6100')}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                    provDirty
+                                      ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
+                                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
+                                  }`}
+                                >
+                                  <Save className="h-3.5 w-3.5" />
+                                  {provSaving ? '...' : 'Simpan'}
+                                </button>
+                              </div>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -853,7 +967,7 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setExpandedKodeKom(null)}
+                                onClick={() => onChangeExpandedKodeKom(null)}
                                 className="rounded-md p-1.5 text-slate-700 hover:bg-slate-200 hover:text-slate-950 cursor-pointer"
                                 aria-label="Tutup ringkasan kab/kota"
                               >
@@ -932,6 +1046,12 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                                   </th>
                                   <th className="px-2.5 py-2 text-center text-xs font-bold uppercase text-slate-900">
                                     Arah
+                                  </th>
+                                  <th className="px-3 py-2 text-left text-xs font-bold uppercase text-slate-900 min-w-[230px]">
+                                    <span className="inline-flex items-center gap-1">
+                                      <PencilLine className="h-3.5 w-3.5 text-teal-800" />
+                                      Catatan
+                                    </span>
                                   </th>
                                   <th className="px-2.5 py-2 text-center text-xs font-bold uppercase text-slate-900">
                                     Responden
@@ -1025,6 +1145,50 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                                       <td className="px-2.5 py-2 text-center">
                                         <ShpbDirectionPill direction={k.direction} compact />
                                       </td>
+                                      <td className="px-3 py-2">
+                                        {(() => {
+                                          const kNoteKey = makeShpbNoteKey(periodId, r.kodeKom, k.reg.code);
+                                          const kDraft = draftNotes[kNoteKey] ?? '';
+                                          const kSaved = notes[kNoteKey] ?? '';
+                                          const kDirty = kDraft.trim() !== kSaved.trim();
+                                          const kSaving = savingNoteKey === kNoteKey;
+                                          return (
+                                            <div className="flex items-center gap-1.5">
+                                              <input
+                                                type="text"
+                                                value={kDraft}
+                                                onChange={(e) =>
+                                                  setDraftNotes((prev) => ({
+                                                    ...prev,
+                                                    [kNoteKey]: e.target.value,
+                                                  }))
+                                                }
+                                                onKeyDown={(e) => {
+                                                  if (e.key === 'Enter') {
+                                                    e.preventDefault();
+                                                    void handleSaveRowNote(r.kodeKom, k.reg.code);
+                                                  }
+                                                }}
+                                                placeholder="Tulis catatan wilayah..."
+                                                className="w-full min-w-[140px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
+                                              />
+                                              <button
+                                                type="button"
+                                                disabled={kSaving || (!kDirty && !kDraft.trim() && !kSaved)}
+                                                onClick={() => void handleSaveRowNote(r.kodeKom, k.reg.code)}
+                                                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                                  kDirty
+                                                    ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
+                                                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
+                                                }`}
+                                              >
+                                                <Save className="h-3 w-3" />
+                                                {kSaving ? '...' : 'Simpan'}
+                                              </button>
+                                            </div>
+                                          );
+                                        })()}
+                                      </td>
                                       <td className="px-2.5 py-2 text-center whitespace-nowrap">
                                         <button
                                           type="button"
@@ -1044,7 +1208,8 @@ export const ShpbKalbarView: React.FC<ShpbKalbarViewProps> = ({
                           </div>
                         </td>
                       </tr>
-                    )}
+                      );
+                    })()}
                   </React.Fragment>
                 );
               })

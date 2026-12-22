@@ -282,6 +282,7 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
 
                 const filteredDetailRows = isOpen
                   ? item.rows.filter((r) => {
+                      if (r.isProvince) return false;
                       const q = regionSearch.trim().toLowerCase();
                       if (!q) return true;
                       return (
@@ -290,6 +291,13 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
                       );
                     })
                   : [];
+
+                const provKey = prov ? `${prov.commodityId}:${prov.regionCode}` : '';
+                const provDraft = provKey ? (draftNotes[provKey] ?? '') : '';
+                const provDirty = prov
+                  ? provDraft.trim() !== (prov.customNote || '').trim()
+                  : false;
+                const provSaving = provKey ? savingKey === provKey : false;
 
                 return (
                   <React.Fragment key={item.id}>
@@ -380,208 +388,230 @@ export const HarmonizationMatrixView: React.FC<HarmonizationMatrixViewProps> = (
                       </td>
                     </tr>
 
-                    {/* Expanded Inline Detail Wilayah Row — Seamless Edge-to-Edge */}
+                    {/* Expanded Inline Detail Wilayah Rows — Shares Single Sticky Header */}
                     {isOpen && (
-                      <tr className="bg-slate-50">
-                        <td colSpan={10} className="px-3 py-4 border-y-2 border-teal-700/40 sm:px-5">
-                          {/* Detail Header */}
-                          <div className="flex flex-col gap-3 border-b border-slate-300 pb-3 lg:flex-row lg:items-center lg:justify-between">
-                            <div>
+                      <>
+                        {/* Subtle Detail Toolbar Row (No duplicate column header) */}
+                        <tr className="bg-teal-50/40">
+                          <td
+                            colSpan={10}
+                            className="border-l-[3px] border-l-teal-700 border-b border-teal-200 px-3 py-2.5 sm:px-4"
+                          >
+                            <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-bold tracking-wide text-teal-950 bg-teal-100 border border-teal-300 rounded px-2 py-0.5">
+                                  DETAIL 14 KAB/KOTA
+                                </span>
+                                <span className="text-slate-800 font-medium">
+                                  {item.comparableCount === 0
+                                    ? 'Belum cukup data lintas level untuk membandingkan wilayah.'
+                                    : item.tidakSelarasCount === 0
+                                    ? `Seluruh ${item.comparableCount} wilayah selaras.`
+                                    : `${item.selarasCount} selaras · ${item.tidakSelarasCount} tidak selaras.`}
+                                </span>
+                              </div>
+
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold tracking-wide text-teal-950 bg-teal-100 border border-teal-300 rounded px-2 py-0.5">
-                                  DETAIL WILAYAH 5 LEVEL
-                                </span>
-                                <span className="text-base font-bold text-slate-950">
-                                  {item.name}
-                                </span>
-                                <span className="text-sm font-medium text-slate-700">
-                                  · Periode {MONTH_NAMES_ID[activeMonth - 1]} {year}
-                                </span>
-                              </div>
-                              <p className="mt-1 text-sm text-slate-800">
-                                {item.comparableCount === 0
-                                  ? 'Belum cukup data lintas level untuk membandingkan wilayah.'
-                                  : item.tidakSelarasCount === 0
-                                  ? `Pergerakan harga ${item.name} selaras di seluruh ${item.comparableCount} wilayah yang dapat dibandingkan.`
-                                  : `${item.selarasCount} wilayah selaras dan ${item.tidakSelarasCount} wilayah tidak selaras untuk ${item.name}.`}
-                              </p>
-                            </div>
+                                {prov && (
+                                  <div className="flex items-center gap-1.5">
+                                    <label className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+                                      Catatan 6100:
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={provDraft}
+                                      onChange={(e) =>
+                                        setDraftNotes((prev) => ({
+                                          ...prev,
+                                          [provKey]: e.target.value,
+                                        }))
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void handleSaveRowNote(prov);
+                                        }
+                                      }}
+                                      aria-label={`Catatan Kalbar 6100 untuk ${item.name}`}
+                                      className="w-44 sm:w-52 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-950 focus:border-teal-700"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        provSaving ||
+                                        (!provDirty && !provDraft.trim() && !prov.customNote)
+                                      }
+                                      onClick={() => void handleSaveRowNote(prov)}
+                                      className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                        provDirty
+                                          ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
+                                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <Save className="h-3 w-3" />
+                                      {provSaving ? '...' : 'Simpan'}
+                                    </button>
+                                  </div>
+                                )}
 
-                            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                              <div className="relative">
-                                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600" />
-                                <input
-                                  type="text"
-                                  value={regionSearch}
-                                  onChange={(e) => setRegionSearch(e.target.value)}
-                                  placeholder="Cari kab/kota..."
-                                  className="w-48 rounded-md border border-slate-300 bg-white pl-9 pr-3 py-1.5 text-sm text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
-                                />
+                                <div className="relative">
+                                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-600" />
+                                  <input
+                                    type="text"
+                                    value={regionSearch}
+                                    onChange={(e) => setRegionSearch(e.target.value)}
+                                    placeholder="Cari kab/kota..."
+                                    className="w-40 rounded-md border border-slate-300 bg-white pl-8 pr-2.5 py-1 text-xs font-medium text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
+                                  />
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleDetail(item.id)}
+                                  className="rounded-md p-1 text-slate-700 hover:bg-teal-100 hover:text-slate-950 cursor-pointer"
+                                  aria-label="Tutup detail wilayah"
+                                >
+                                  <X className="h-4 w-4" />
+                                </button>
                               </div>
-                              <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5">
-                                <span className="text-xs font-semibold text-slate-700">
-                                  Keselarasan:
-                                </span>
-                                <span className="font-mono text-sm font-bold text-slate-950 tabular-nums">
-                                  {item.pct !== null ? `${item.pct}%` : '—'}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleDetail(item.id)}
-                                className="rounded-md p-1.5 text-slate-700 hover:bg-slate-200 hover:text-slate-950 cursor-pointer"
-                                aria-label="Tutup detail wilayah"
+                            </div>
+                          </td>
+                        </tr>
+
+                        {filteredDetailRows.length === 0 ? (
+                          <tr className="bg-slate-50/70">
+                            <td
+                              colSpan={10}
+                              className="border-l-[3px] border-l-teal-700 border-b-2 border-b-teal-700/35 px-4 py-6 text-center text-xs font-medium text-slate-700"
+                            >
+                              Tidak ada kab/kota yang cocok dengan pencarian Anda.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredDetailRows.map((row, idx) => {
+                            const rowKey = `${row.commodityId}:${row.regionCode}`;
+                            const draft = draftNotes[rowKey] ?? '';
+                            const isDirty =
+                              draft.trim() !== (row.customNote || '').trim();
+                            const isSaving = savingKey === rowKey;
+                            const isLast = idx === filteredDetailRows.length - 1;
+                            const borderBottomClass = isLast
+                              ? 'border-b-2 border-b-teal-700/35'
+                              : '';
+
+                            return (
+                              <tr
+                                key={rowKey}
+                                className="bg-slate-50/60 hover:bg-slate-100/80 transition-colors"
                               >
-                                <X className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Inner Kab/Kota Table */}
-                          <div className="matrix-scroll max-h-[60vh] overflow-auto mt-3 border border-slate-300 bg-white">
-                            <table className="w-full border-separate border-spacing-0 text-[13px] bg-white">
-                              <thead className="sticky top-0 z-10 bg-slate-100">
-                                <tr>
-                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-2.5 py-2.5 text-center text-xs font-bold text-slate-900 w-10">
-                                    No
-                                  </th>
-                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-3 py-2.5 text-left text-xs font-bold text-slate-900">
-                                    Kabupaten / Kota
-                                  </th>
-                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-2.5 py-2.5 text-center text-xs font-bold text-slate-900">
-                                    Status
-                                  </th>
-                                  {SURVEY_LEVELS.map((lvl) => (
-                                    <th
-                                      key={lvl}
-                                      className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-1.5 py-2.5 text-center text-xs font-bold text-slate-950 font-mono"
-                                    >
-                                      {lvl}
-                                    </th>
-                                  ))}
-                                  <th className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 px-3 py-2.5 text-left text-xs font-bold text-slate-900 min-w-[260px]">
-                                    <span className="inline-flex items-center gap-1.5">
-                                      <PencilLine className="h-3.5 w-3.5 text-teal-800" />
-                                      Catatan Dinamis
+                                <td
+                                  className={`border-l-[3px] border-l-teal-700 px-3 py-2 text-center font-mono text-xs font-semibold text-slate-600 tabular-nums ${borderBottomClass}`}
+                                >
+                                  {idx + 1}
+                                </td>
+                                <td
+                                  className={`border-r border-slate-200 px-3 py-2 pl-5 whitespace-nowrap ${borderBottomClass}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectRow(row)}
+                                    className="text-left group cursor-pointer"
+                                    title="Klik untuk melihat label asli & riwayat Jan–Des"
+                                  >
+                                    <span className="font-semibold text-slate-950 group-hover:text-teal-800 group-hover:underline underline-offset-2">
+                                      {row.regionName}
                                     </span>
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody className="[&>tr:not(:last-child)>td]:border-b [&>tr:not(:last-child)>td]:border-slate-200">
-                                {filteredDetailRows.map((row, idx) => {
-                                  const rowKey = `${row.commodityId}:${row.regionCode}`;
-                                  const draft = draftNotes[rowKey] ?? '';
-                                  const isDirty =
-                                    draft.trim() !== (row.customNote || '').trim();
-                                  const isSaving = savingKey === rowKey;
-
+                                    <span className="ml-2 font-mono text-xs font-medium text-slate-600 tabular-nums">
+                                      {row.regionCode}
+                                    </span>
+                                  </button>
+                                </td>
+                                <td
+                                  className={`px-3 py-2 text-center ${borderBottomClass}`}
+                                >
+                                  <HarmonizationBadge
+                                    status={row.status}
+                                    uniformDirection={row.uniformDirection}
+                                    compact
+                                  />
+                                </td>
+                                {SURVEY_LEVELS.map((lvl) => {
+                                  const cell = row.levels[lvl];
                                   return (
-                                    <tr
-                                      key={rowKey}
-                                      className="bg-white hover:bg-slate-50 transition-colors"
+                                    <td
+                                      key={lvl}
+                                      className={`px-1.5 py-2 text-center ${borderBottomClass}`}
                                     >
-                                      <td className="px-2.5 py-2.5 text-center font-mono text-xs font-semibold text-slate-700 tabular-nums">
-                                        {idx + 1}
-                                      </td>
-                                      <td className="px-3 py-2.5 whitespace-nowrap">
-                                        <button
-                                          type="button"
-                                          onClick={() => onSelectRow(row)}
-                                          className="text-left group cursor-pointer"
-                                          title="Klik untuk melihat label asli & riwayat Jan–Des"
-                                        >
-                                          <span
-                                            className={`group-hover:text-teal-800 group-hover:underline underline-offset-2 text-slate-950 ${
-                                              row.isProvince ? 'font-bold' : 'font-semibold'
-                                            }`}
-                                          >
-                                            {row.regionName}
-                                          </span>
-                                          <span className="ml-2 font-mono text-xs font-medium text-slate-600 tabular-nums">
-                                            {row.regionCode}
-                                          </span>
-                                        </button>
-                                      </td>
-                                      <td className="px-2.5 py-2.5 text-center">
-                                        <HarmonizationBadge
-                                          status={row.status}
-                                          uniformDirection={row.uniformDirection}
-                                          compact
-                                        />
-                                      </td>
-                                      {SURVEY_LEVELS.map((lvl) => {
-                                        const cell = row.levels[lvl];
-                                        return (
-                                          <td key={lvl} className="px-1.5 py-2.5 text-center">
-                                            <DirectionPill
-                                              direction={cell.direction}
-                                              covered={cell.covered}
-                                              compact
-                                              title={
-                                                cell.covered
-                                                  ? `${lvl} (${
-                                                      cell.originalLabel || row.commodityName
-                                                    }): ${cell.direction ?? 'Tidak ada data'}`
-                                                  : `${lvl} tidak mencakup wilayah ${row.regionName}`
-                                              }
-                                            />
-                                          </td>
-                                        );
-                                      })}
-                                      <td className="px-3 py-2">
-                                        <div className="flex items-center gap-2">
-                                          <input
-                                            type="text"
-                                            value={draft}
-                                            onChange={(e) =>
-                                              setDraftNotes((prev) => ({
-                                                ...prev,
-                                                [rowKey]: e.target.value,
-                                              }))
-                                            }
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Enter') {
-                                                e.preventDefault();
-                                                void handleSaveRowNote(row);
-                                              }
-                                            }}
-                                            placeholder="Tulis catatan TPID/wilayah"
-                                            className="w-full min-w-[160px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-950 placeholder:text-slate-500 focus:border-teal-700"
-                                          />
-                                          <button
-                                            type="button"
-                                            disabled={
-                                              isSaving ||
-                                              (!isDirty && !draft.trim() && !row.customNote)
-                                            }
-                                            onClick={() => void handleSaveRowNote(row)}
-                                            className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                                              isDirty
-                                                ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
-                                                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
-                                            }`}
-                                          >
-                                            <Save className="h-3.5 w-3.5" />
-                                            {isSaving ? '...' : 'Simpan'}
-                                          </button>
-                                        </div>
-                                        {row.combinedNotes.length > 0 && (
-                                          <p
-                                            className="mt-1 text-xs text-slate-700 line-clamp-1"
-                                            title={row.combinedNotes.join('\n')}
-                                          >
-                                            Excel: {row.combinedNotes[0]}
-                                          </p>
-                                        )}
-                                      </td>
-                                    </tr>
+                                      <DirectionPill
+                                        direction={cell.direction}
+                                        covered={cell.covered}
+                                        compact
+                                        title={
+                                          cell.covered
+                                            ? `${lvl} (${
+                                                cell.originalLabel || row.commodityName
+                                              }): ${cell.direction ?? 'Tidak ada data'}`
+                                            : `${lvl} tidak mencakup wilayah ${row.regionName}`
+                                        }
+                                      />
+                                    </td>
                                   );
                                 })}
-                              </tbody>
-                            </table>
-                          </div>
-                        </td>
-                      </tr>
+                                <td
+                                  colSpan={2}
+                                  className={`px-3 py-1.5 ${borderBottomClass}`}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <PencilLine className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                    <input
+                                      type="text"
+                                      value={draft}
+                                      onChange={(e) =>
+                                        setDraftNotes((prev) => ({
+                                          ...prev,
+                                          [rowKey]: e.target.value,
+                                        }))
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void handleSaveRowNote(row);
+                                        }
+                                      }}
+                                      aria-label={`Catatan untuk ${row.regionName}`}
+                                      className="w-full min-w-[140px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-950 focus:border-teal-700"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        isSaving ||
+                                        (!isDirty && !draft.trim() && !row.customNote)
+                                      }
+                                      onClick={() => void handleSaveRowNote(row)}
+                                      className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                        isDirty
+                                          ? 'border-teal-800 bg-teal-800 text-white hover:bg-teal-900'
+                                          : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <Save className="h-3 w-3" />
+                                      {isSaving ? '...' : 'Simpan'}
+                                    </button>
+                                  </div>
+                                  {row.combinedNotes.length > 0 && (
+                                    <p
+                                      className="mt-1 pl-5 text-xs text-slate-700 line-clamp-1"
+                                      title={row.combinedNotes.join('\n')}
+                                    >
+                                      Excel: {row.combinedNotes[0]}
+                                    </p>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </>
                     )}
                   </React.Fragment>
                 );

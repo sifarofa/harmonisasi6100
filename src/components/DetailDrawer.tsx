@@ -119,7 +119,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
             <section>
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-2.5">
                 <PencilLine className="h-4 w-4 text-teal-700" />
-                <span>Catatan Dinamis (TPID / Wilayah)</span>
+                <span>Catatan Wilayah</span>
               </div>
               <div className="flex gap-2">
                 <input
@@ -132,8 +132,8 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                       void handleSave();
                     }
                   }}
-                  placeholder="Tulis catatan TPID/wilayah..."
-                  className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15"
+                  aria-label="Catatan wilayah"
+                  className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-teal-600 focus:ring-2 focus:ring-teal-600/15"
                 />
                 <button
                   type="button"

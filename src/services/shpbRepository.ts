@@ -30,6 +30,15 @@ const STORE_META = 'meta';
 const META_ACTIVE_URL = 'activeProjectUrl';
 const META_LAST_SYNC = 'lastSyncAt';
 const META_CLOUD_UPDATED_MAP = 'cloudUpdatedAtMap';
+const META_NOTES = 'shpb_notes_v1';
+
+export function makeShpbNoteKey(
+  periodId: string,
+  kodeKom: string,
+  kodeKab = '6100'
+): string {
+  return `${periodId}::${kodeKom}::${kodeKab || '6100'}`;
+}
 
 const memMonths = new Map<string, ShpbMonthDataset>();
 const memAdjustments = new Map<string, ShpbRowAdjustment>();
@@ -521,11 +530,13 @@ export const shpbRepository = {
     }
 
     await this.deleteMonthLocal(periodId, deleteAdjustments);
+    await this.deleteNotesByPeriod(periodId);
   },
 
   async clearAll(): Promise<void> {
     memMonths.clear();
     memAdjustments.clear();
+    await setMeta(META_NOTES, '{}');
     if (!canUseIndexedDB()) return;
     try {
       const db = await openShpbDb();
@@ -539,6 +550,56 @@ export const shpbRepository = {
     } catch {
       // ignore
     }
+  },
+
+  async listNotes(): Promise<Record<string, string>> {
+    try {
+      const raw = await getMeta(META_NOTES);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) clean[k] = v;
+      }
+      return clean;
+    } catch {
+      return {};
+    }
+  },
+
+  async saveNote(
+    periodId: string,
+    kodeKom: string,
+    kodeKab: string,
+    note: string
+  ): Promise<Record<string, string>> {
+    const current = await this.listNotes();
+    const key = makeShpbNoteKey(periodId, kodeKom, kodeKab);
+    const trimmed = note.trim();
+    if (trimmed) {
+      current[key] = trimmed;
+    } else {
+      delete current[key];
+    }
+    await setMeta(META_NOTES, JSON.stringify(current));
+    return current;
+  },
+
+  async deleteNotesByPeriod(periodId: string): Promise<Record<string, string>> {
+    const current = await this.listNotes();
+    const prefix = `${periodId}::`;
+    let changed = false;
+    for (const k of Object.keys(current)) {
+      if (k.startsWith(prefix)) {
+        delete current[k];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await setMeta(META_NOTES, JSON.stringify(current));
+    }
+    return current;
   },
 
   async getLastSyncAt(): Promise<string | null> {
